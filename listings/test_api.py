@@ -47,6 +47,38 @@ class ListingAPITests(TestCase):
         self.assertEqual(next_page['results'][0]['id'], self.listing.pk)
         self.assertNotIn('contact_email', next_page['results'][0])
 
+    def test_list_supports_search_category_and_condition_filters(self):
+        jacket = Listing.objects.create(
+            seller=self.seller, name='Denim Jacket', description='Warm cotton',
+            category=Listing.Category.OUTERWEAR, condition=Listing.Condition.GREAT,
+        )
+        shirt = Listing.objects.create(
+            seller=self.seller, name='Linen Shirt', description='Denim lookalike',
+            category=Listing.Category.TOPS, condition=Listing.Condition.LIKE_NEW,
+        )
+
+        # Search matches name only (case-insensitive), not description
+        response = self.client.get(self.collection, {'search': 'denim'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['id'] for item in response.json()['results']], [jacket.pk])
+
+        # Category and condition filters
+        response = self.client.get(self.collection, {'category': 'tops'})
+        self.assertEqual([item['id'] for item in response.json()['results']], [shirt.pk])
+
+        response = self.client.get(self.collection, {'condition': 'great'})
+        self.assertEqual([item['id'] for item in response.json()['results']], [jacket.pk])
+
+        # Combined filters
+        response = self.client.get(
+            self.collection, {'search': 'jacket', 'category': 'outerwear', 'condition': 'great'},
+        )
+        self.assertEqual([item['id'] for item in response.json()['results']], [jacket.pk])
+
+        # Unknown category/condition values are ignored
+        response = self.client.get(self.collection, {'category': 'invalid', 'condition': 'invalid'})
+        self.assertEqual(response.json()['count'], 3)
+
     def test_detail_hides_contact_from_guests_and_never_discloses_account_email(self):
         response = self.client.get(self.detail)
         self.assertEqual(response.status_code, 200)
