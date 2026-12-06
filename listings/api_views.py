@@ -26,9 +26,26 @@ class ListingPermission(IsAuthenticatedOrReadOnly):
 
 @method_decorator(never_cache, name='dispatch')
 class ListingListAPI(ListCreateAPIView):
-    queryset = Listing.objects.select_related('seller')
     serializer_class = ListingSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
+
+    def get_queryset(self):
+        queryset = Listing.objects.select_related('seller')
+        params = self.request.query_params
+
+        search = params.get('search', '').strip()
+        if search:
+            queryset = queryset.filter(name__icontains=search)
+
+        category = params.get('category', '').strip()
+        if category in Listing.Category.values:
+            queryset = queryset.filter(category=category)
+
+        condition = params.get('condition', '').strip()
+        if condition in Listing.Condition.values:
+            queryset = queryset.filter(condition=condition)
+
+        return queryset
 
     def perform_create(self, serializer):
         serializer.save(seller=self.request.user)
