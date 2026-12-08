@@ -11,6 +11,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils.html import escape
 from django.utils import timezone
+from rest_framework.test import APIClient
 from requests import Response, Timeout
 
 from listings.models import Listing
@@ -403,6 +404,207 @@ class AuctionBiddingTests(TestCase):
         response = self.client.post(reverse('listings:delete', args=[self.listing.pk]))
         self.assertRedirects(response, reverse('listings:detail', args=[self.listing.pk]))
         self.assertTrue(Listing.objects.filter(pk=self.listing.pk).exists())
+
+
+class AuctionApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.seller = User.objects.create_user(username='api-auction-seller', email='api-seller@example.test')
+        cls.bidder = User.objects.create_user(username='api-auction-bidder', email='api-bidder@example.test')
+        cls.other_bidder = User.objects.create_user(username='api-auction-other', email='api-other@example.test')
+        cls.listing = Listing.objects.create(
+            seller=cls.seller,
+            name='API auction jacket',
+            price='95000',
+            category='outerwear',
+            stock=1,
+        )
+
+    def api_client(self, user=None):
+        client = APIClient()
+        if user:
+            client.force_authenticate(user=user)
+        return client
+
+    def test_first_offer_can_be_below_listing_price_and_pending_details_are_private(self):
+        response = self.api_client(self.bidder).post(
+            reverse('main:auction-bid', args=[self.listing.pk]),
+            {'amount': '0.01'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['bid']['status'], Bid.Status.PENDING)
+        self.assertEqual(response.data['auction']['auction_status'], 'awaiting_approval')
+
+        public_detail = self.api_client().get(reverse('main:auction-detail', args=[self.listing.pk]))
+        self.assertTrue(public_detail.data['has_pending_bid'])
+        self.assertEqual(public_detail.data['bids'], [])
+
+        seller_detail = self.api_client(self.seller).get(reverse('main:auction-detail', args=[self.listing.pk]))
+        self.assertEqual(seller_detail.data['bids'][0]['bidder_name'], self.bidder.email)
+
+    def test_only_seller_can_approve_first_offer_and_approval_starts_timer(self):
+        first_offer = Bid.objects.create(
+            listing=self.listing,
+            bidder=self.bidder,
+            amount='0.01',
+            status=Bid.Status.PENDING,
+        )
+        decision_url = reverse('main:auction-decide-offer', args=[self.listing.pk, first_offer.pk])
+
+        forbidden = self.api_client(self.other_bidder).post(decision_url, {'decision': 'approve'}, format='json')
+        self.assertEqual(forbidden.status_code, 404)
+        first_offer.refresh_from_db()
+        self.assertEqual(first_offer.status, Bid.Status.PENDING)
+
+        approved = self.api_client(self.seller).post(decision_url, {'decision': 'approve'}, format='json')
+        self.assertEqual(approved.status_code, 200)
+        first_offer.refresh_from_db()
+        self.assertEqual(first_offer.status, Bid.Status.APPROVED)
+        self.assertEqual(approved.data['auction']['auction_status'], 'live')
+        self.assertEqual(approved.data['auction']['total_bids'], 1)
+
+    def test_seller_can_reject_first_offer_and_allow_a_new_one(self):
+        first_offer = Bid.objects.create(
+            listing=self.listing,
+            bidder=self.bidder,
+            amount='0.01',
+            status=Bid.Status.PENDING,
+        )
+        decision_url = reverse('main:auction-decide-offer', args=[self.listing.pk, first_offer.pk])
+
+        rejected = self.api_client(self.seller).post(decision_url, {'decision': 'reject'}, format='json')
+        self.assertEqual(rejected.status_code, 200)
+        first_offer.refresh_from_db()
+        self.assertEqual(first_offer.status, Bid.Status.REJECTED)
+
+        retry = self.api_client(self.other_bidder).post(
+            reverse('main:auction-bid', args=[self.listing.pk]),
+            {'amount': '0.02'},
+            format='json',
+        )
+        self.assertEqual(retry.status_code, 201)
+        self.assertEqual(retry.data['bid']['status'], Bid.Status.PENDING)
+
+    def test_active_bids_must_be_higher_and_extend_timer_by_thirty_minutes(self):
+        first_offer = Bid.objects.create(
+            listing=self.listing,
+            bidder=self.bidder,
+            amount='1',
+            status=Bid.Status.APPROVED,
+            approved_at=timezone.now(),
+        )
+        client = self.api_client(self.other_bidder)
+        bid_url = reverse('main:auction-bid', args=[self.listing.pk])
+
+        rejected = client.post(bid_url, {'amount': '1'}, format='json')
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(Bid.objects.count(), 1)
+
+        accepted = client.post(bid_url, {'amount': '1.01'}, format='json')
+        self.assertEqual(accepted.status_code, 201)
+        next_bid = Bid.objects.get(status=Bid.Status.APPROVED, bidder=self.other_bidder)
+        self.assertEqual(accepted.data['auction']['total_bids'], 2)
+        self.assertEqual(accepted.data['auction']['auction_end_at'], first_offer.approved_at + timedelta(hours=24, minutes=30))
+
+        Bid.objects.filter(pk=first_offer.pk).update(approved_at=timezone.now() - timedelta(hours=25))
+        expired = client.post(bid_url, {'amount': '2'}, format='json')
+        self.assertEqual(expired.status_code, 400)
+        self.assertEqual(Bid.objects.filter(status=Bid.Status.APPROVED).count(), 2)
+
+    def test_search_category_my_bids_and_seller_approvals_use_expected_results(self):
+        second = Listing.objects.create(
+            seller=self.seller,
+            name='Cotton top',
+            price='30000',
+            category='tops',
+            stock=1,
+        )
+        listing_results = self.api_client().get(
+            reverse('main:auction-list'),
+            {'search': 'jacket', 'category': 'outerwear'},
+        )
+        self.assertEqual(listing_results.data['count'], 1)
+        self.assertEqual(listing_results.data['results'][0]['id'], self.listing.pk)
+
+        pending = Bid.objects.create(
+            listing=second,
+            bidder=self.bidder,
+            amount='5',
+            status=Bid.Status.PENDING,
+        )
+        my_bids = self.api_client(self.bidder).get(reverse('main:auction-my-bids'))
+        self.assertEqual(my_bids.data['results'][0]['id'], pending.pk)
+        seller_listings = self.api_client(self.seller).get(reverse('main:auction-seller-auctions'))
+        seller_listing = next(item for item in seller_listings.data['results'] if item['id'] == second.pk)
+        self.assertEqual(seller_listing['bids'][0]['id'], pending.pk)
+
+
+@override_settings(
+    CORS_ALLOW_ALL_ORIGINS=False,
+    CORS_ALLOWED_ORIGINS=['http://localhost:58635'],
+    CORS_ALLOW_CREDENTIALS=True,
+    CSRF_TRUSTED_ORIGINS=['http://localhost:58635'],
+)
+class ApiSessionAuthTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username='browser-session-user',
+            email='browser-session@example.test',
+            password=PASSWORD,
+        )
+
+    def test_browser_session_login_returns_csrf_token_and_profile_patch_uses_session(self):
+        client = APIClient(enforce_csrf_checks=True)
+        origin = 'http://localhost:58635'
+
+        login = client.post(
+            reverse('main:api_login'),
+            {'email': self.user.email, 'password': PASSWORD},
+            format='json',
+            HTTP_ORIGIN=origin,
+        )
+
+        self.assertEqual(login.status_code, 200)
+        self.assertIn('sessionid', login.cookies)
+        self.assertIn('csrftoken', login.cookies)
+        self.assertTrue(login.data['csrf_token'])
+        self.assertEqual(login['Access-Control-Allow-Origin'], origin)
+        self.assertEqual(login['Access-Control-Allow-Credentials'], 'true')
+
+        update = client.patch(
+            reverse('main:api_profile'),
+            {'location': 'Pontianak'},
+            format='json',
+            HTTP_ORIGIN=origin,
+            HTTP_X_CSRFTOKEN=login.data['csrf_token'],
+        )
+
+        self.assertEqual(update.status_code, 200)
+        self.assertEqual(update.data['user']['location'], 'Pontianak')
+        self.assertTrue(update.data['csrf_token'])
+
+    def test_browser_preflight_allows_csrf_header_from_configured_origin(self):
+        response = APIClient().options(
+            reverse('main:api_profile'),
+            HTTP_ORIGIN='http://localhost:58635',
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD='PATCH',
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS='content-type,x-csrftoken',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Access-Control-Allow-Origin'], 'http://localhost:58635')
+        self.assertEqual(response['Access-Control-Allow-Credentials'], 'true')
+        self.assertIn('x-csrftoken', response['Access-Control-Allow-Headers'])
+
+        blocked = APIClient().options(
+            reverse('main:api_profile'),
+            HTTP_ORIGIN='https://untrusted.example',
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD='PATCH',
+        )
+        self.assertNotIn('Access-Control-Allow-Origin', blocked)
 
 
 @override_settings(SSO_SERVER_URL='https://sso.ui.ac.id/cas2/', SSO_CAS_VERSION='2', SSO_TIMEOUT=8)

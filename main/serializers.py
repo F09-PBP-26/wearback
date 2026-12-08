@@ -1,7 +1,10 @@
 import uuid
+from decimal import Decimal
+from django.utils import timezone
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 from listings.models import Listing
+from main.auction_utils import calculate_auction_end_at, format_rupiah
 from main.models import Bid, CartItem, TransactionHistory
 
 User = get_user_model()
@@ -51,8 +54,10 @@ class RegisterSerializer(serializers.ModelSerializer):
 
 class BidSerializer(serializers.ModelSerializer):
     bidder_name = serializers.SerializerMethodField()
+    listing_image = serializers.CharField(source="listing.image_url", read_only=True)
     listing_name = serializers.CharField(source="listing.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
 
     class Meta:
         model = Bid
@@ -60,6 +65,7 @@ class BidSerializer(serializers.ModelSerializer):
             "id",
             "listing",
             "listing_name",
+            "listing_image",
             "bidder_name",
             "amount",
             "amount_display",
@@ -75,14 +81,22 @@ class BidSerializer(serializers.ModelSerializer):
 
 
 class AuctionListingSerializer(serializers.ModelSerializer):
-    starting_price = serializers.SerializerMethodField()
+    seller_id = serializers.IntegerField(read_only=True)
+    starting_price = serializers.DecimalField(source="price", max_digits=12, decimal_places=2, read_only=True)
+    starting_price_display = serializers.SerializerMethodField()
     current_price = serializers.SerializerMethodField()
+    current_price_display = serializers.SerializerMethodField()
     has_pending_bid = serializers.SerializerMethodField()
     total_bids = serializers.SerializerMethodField()
     winner = serializers.SerializerMethodField()
     image_url = serializers.SerializerMethodField()
     seller_name = serializers.SerializerMethodField()
-    bids = BidSerializer(many=True, read_only=True)
+    auction_started = serializers.SerializerMethodField()
+    auction_end_at = serializers.SerializerMethodField()
+    auction_ended = serializers.SerializerMethodField()
+    auction_status = serializers.SerializerMethodField()
+    is_seller = serializers.SerializerMethodField()
+    bids = serializers.SerializerMethodField()
 
     class Meta:
         model = Listing
@@ -94,33 +108,78 @@ class AuctionListingSerializer(serializers.ModelSerializer):
             "size",
             "condition",
             "image_url",
+            "seller_id",
             "seller_name",
             "starting_price",
+            "starting_price_display",
             "current_price",
+            "current_price_display",
             "has_pending_bid",
             "total_bids",
+            "auction_started",
+            "auction_end_at",
+            "auction_ended",
+            "auction_status",
+            "is_seller",
             "winner",
             "bids",
         ]
 
-    def get_starting_price(self, obj):
-        return float(getattr(obj, "price", 0))
-
     def get_current_price(self, obj):
-        highest = obj.bids.exclude(status=Bid.Status.REJECTED).order_by("-amount", "created_at").first()
-        return float(highest.amount if highest else getattr(obj, "price", 0))
+        return str(getattr(obj, "auction_highest_bid", None) or obj.price)
+
+    def get_starting_price_display(self, obj):
+        return format_rupiah(obj.price)
+
+    def get_current_price_display(self, obj):
+        return format_rupiah(getattr(obj, "auction_highest_bid", None) or obj.price)
 
     def get_has_pending_bid(self, obj):
+        if hasattr(obj, "auction_pending_bid_count"):
+            return obj.auction_pending_bid_count > 0
         return obj.bids.filter(status=Bid.Status.PENDING).exists()
 
     def get_total_bids(self, obj):
-        return obj.bids.count()
+        if hasattr(obj, "auction_bid_count"):
+            return obj.auction_bid_count
+        return obj.bids.filter(status=Bid.Status.APPROVED).count()
 
     def get_winner(self, obj):
-        approved = obj.bids.filter(status=Bid.Status.APPROVED).order_by("-amount", "approved_at").first()
-        if not approved:
+        if not self.get_auction_ended(obj):
             return None
-        return approved.bidder.get_full_name() or approved.bidder.email or approved.bidder.username
+        approved_bids = [bid for bid in self._related_bids(obj) if bid.status == Bid.Status.APPROVED]
+        if not approved_bids:
+            return None
+        bidder = approved_bids[0].bidder
+        return bidder.get_full_name() or bidder.email or bidder.username
+
+    def get_auction_started(self, obj):
+        return getattr(obj, "auction_first_bid_at", None) is not None
+
+    def get_auction_end_at(self, obj):
+        if hasattr(obj, "auction_end_at"):
+            return obj.auction_end_at
+        return calculate_auction_end_at(
+            getattr(obj, "auction_first_bid_at", None),
+            self.get_total_bids(obj),
+        )
+
+    def get_auction_ended(self, obj):
+        end_at = self.get_auction_end_at(obj)
+        return end_at is not None and end_at <= timezone.now()
+
+    def get_auction_status(self, obj):
+        if self.get_auction_ended(obj):
+            return "ended"
+        if self.get_auction_started(obj):
+            return "live"
+        if self.get_has_pending_bid(obj):
+            return "awaiting_approval"
+        return "open"
+
+    def get_is_seller(self, obj):
+        request = self.context.get("request")
+        return bool(request and request.user.is_authenticated and request.user.pk == obj.seller_id)
 
     def get_image_url(self, obj):
         return getattr(obj, "image_url", "") or ""
@@ -130,6 +189,18 @@ class AuctionListingSerializer(serializers.ModelSerializer):
         if not seller:
             return ""
         return seller.get_full_name() or seller.email or seller.username
+
+    def get_bids(self, obj):
+        is_seller = self.get_is_seller(obj)
+        bids = self._related_bids(obj)
+        if not is_seller:
+            bids = [bid for bid in bids if bid.status == Bid.Status.APPROVED]
+        return BidSerializer(bids, many=True, context=self.context).data
+
+    def _related_bids(self, obj):
+        if hasattr(obj, "auction_related_bids"):
+            return obj.auction_related_bids
+        return list(obj.bids.select_related("bidder").order_by("-amount", "approved_at", "pk"))
 
 
 # --- 2. SERIALIZER TRANSACTIONS & CARTS (FATHIR) ---

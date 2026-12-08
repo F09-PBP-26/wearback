@@ -11,7 +11,6 @@ from django.contrib.auth import login as auth_login, logout as auth_logout
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Count, OuterRef, Q, Subquery
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -25,44 +24,31 @@ from requests import RequestException
 
 from listings.models import Listing
 from main.auth_utils import throttled
+from main.auction_utils import (
+    AUCTION_DURATION,
+    BID_EXTENSION,
+    annotate_auction_listings,
+    calculate_auction_end_at,
+    format_rupiah as _format_rupiah,
+)
 from main.forms import BidForm, DropoffLocationForm, LoginForm, ProfileForm, RegisterForm
 from main.models import Bid, CartItem, DropoffLocation, TransactionHistory
 from main.sso import cas_client, resolve_identity
 
 
-AUCTION_DURATION = timedelta(hours=24)
-BID_EXTENSION = timedelta(minutes=30)
-
-
-def _format_rupiah(amount):
-    formatted = f'{amount:,.2f}'.replace(',', '_').replace('.', ',').replace('_', '.')
-    return 'Rp' + (formatted[:-3] if formatted.endswith(',00') else formatted)
-
-
 def _auction_listings():
-    highest_bid = Bid.objects.filter(
-        listing_id=OuterRef('pk'), status=Bid.Status.APPROVED,
-    ).order_by('-amount', 'approved_at', 'pk')
-    first_bid = Bid.objects.filter(
-        listing_id=OuterRef('pk'), status=Bid.Status.APPROVED,
-    ).order_by('approved_at', 'pk')
-    listings = Listing.objects.filter(price__isnull=False).annotate(
-        auction_highest_bid=Subquery(highest_bid.values('amount')[:1]),
-        auction_first_bid_at=Subquery(first_bid.values('approved_at')[:1]),
-        auction_bid_count=Count('bids', filter=Q(bids__status=Bid.Status.APPROVED)),
-    )
+    listings = annotate_auction_listings(Listing.objects.filter(price__isnull=False))
     now = timezone.now()
     active = []
     ended = []
     for listing in listings:
+        listing.auction_end_at = calculate_auction_end_at(
+            listing.auction_first_bid_at,
+            listing.auction_bid_count,
+        )
         current_bid = listing.auction_highest_bid or listing.price
         listing.auction_current_bid = current_bid
         listing.auction_current_bid_display = _format_rupiah(current_bid)
-        listing.auction_end_at = (
-            listing.auction_first_bid_at + AUCTION_DURATION
-            + BID_EXTENSION * max(listing.auction_bid_count - 1, 0)
-            if listing.auction_first_bid_at else None
-        )
         listing.auction_ended = bool(listing.auction_end_at and listing.auction_end_at <= now)
         if listing.auction_ended:
             ended.append(listing)
