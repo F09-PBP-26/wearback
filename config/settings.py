@@ -40,7 +40,8 @@ ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,hudzaifah51-wear
 SESSION_COOKIE_SECURE = PRODUCTION
 CSRF_COOKIE_SECURE = PRODUCTION
 SESSION_COOKIE_HTTPONLY = True
-SESSION_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_SAMESITE = 'None' if PRODUCTION else 'Lax'
+CSRF_COOKIE_SAMESITE = 'None' if PRODUCTION else 'Lax'
 SECURE_SSL_REDIRECT = PRODUCTION
 if os.getenv('TRUST_PROXY_HTTPS', 'false').lower() == 'true':
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -174,8 +175,28 @@ USE_I18N = True
 
 USE_TZ = True
 
-CORS_ALLOW_ALL_ORIGINS = True
+def configured_origins(name):
+    return [origin.strip().rstrip('/') for origin in os.getenv(name, '').split(',') if origin.strip()]
 
+CORS_ALLOWED_ORIGINS = list(
+    dict.fromkeys(
+        [
+            'http://localhost:58635',
+            'http://127.0.0.1:58635',
+            *configured_origins('CORS_ALLOWED_ORIGINS'),
+        ],
+    ),
+)
+CSRF_TRUSTED_ORIGINS = list(
+    dict.fromkeys(
+        [
+            'http://localhost:58635',
+            'http://127.0.0.1:58635',
+            *configured_origins('CSRF_TRUSTED_ORIGINS'),
+        ],
+    ),
+)
+CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
 

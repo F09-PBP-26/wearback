@@ -2,6 +2,8 @@ from datetime import timedelta
 
 from django.contrib.auth import authenticate, login, logout, get_user_model
 from django.db import IntegrityError, transaction
+from django.db.models import F, Prefetch, Q
+from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -18,6 +20,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from listings.models import Listing
+from main.auction_utils import (
+    annotate_auction_listings,
+    calculate_auction_end_at,
+)
 from main.models import Bid, CartItem, TransactionHistory
 from main.serializers import (
     UserProfileSerializer,
@@ -58,6 +64,7 @@ def api_login(request):
         "status": True,
         "message": "Login berhasil.",
         "user": UserProfileSerializer(user).data,
+        "csrf_token": get_token(request),
     })
 
 
@@ -95,12 +102,21 @@ def api_logout(request):
 @permission_classes([IsAuthenticated])
 def api_profile(request):
     if request.method == "GET":
-        return Response({"status": True, "user": UserProfileSerializer(request.user).data})
+        return Response({
+            "status": True,
+            "user": UserProfileSerializer(request.user).data,
+            "csrf_token": get_token(request),
+        })
 
     serializer = UserProfileSerializer(request.user, data=request.data, partial=True)
     if serializer.is_valid():
         serializer.save()
-        return Response({"status": True, "message": "Profil diperbarui.", "user": serializer.data})
+        return Response({
+            "status": True,
+            "message": "Profil diperbarui.",
+            "user": serializer.data,
+            "csrf_token": get_token(request),
+        })
     return Response({"status": False, "errors": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -108,69 +124,235 @@ def api_profile(request):
 
 class AuctionViewSet(viewsets.ReadOnlyModelViewSet):
     """
-    - GET /api/auctions/          -> Daftar listing yang dilelang
-    - GET /api/auctions/<id>/     -> Detail lelang & riwayat penawaran
-    - POST /api/auctions/<id>/bid/ -> Ajukan penawaran baru
-    - GET /api/auctions/my-bids/  -> Riwayat penawaran user yang login
+    The first positive offer stays pending until the listing seller approves it.
+    Approval starts a 24-hour auction; each later approved bid adds 30 minutes.
+    - GET /api/auctions/                                  -> Daftar lelang
+    - GET /api/auctions/<id>/                             -> Detail & riwayat tawaran
+    - POST /api/auctions/<id>/bid/                        -> Ajukan tawaran
+    - GET /api/auctions/my-bids/                          -> Riwayat tawaran pembeli
+    - GET /api/auctions/seller-auctions/                  -> Listing dan tawaran masuk penjual
+    - POST /api/auctions/<id>/offers/<bid_id>/decision/   -> Setujui/tolak tawaran pertama
     """
-    queryset = Listing.objects.all().order_by("-id")
+    queryset = Listing.objects.all()
     serializer_class = AuctionListingSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
+    def get_queryset(self):
+        bid_queryset = Bid.objects.filter(
+            status__in=[Bid.Status.APPROVED, Bid.Status.PENDING],
+        ).select_related("bidder").order_by("-amount", "approved_at", "pk")
+        queryset = annotate_auction_listings(
+            Listing.objects.filter(price__isnull=False).select_related("seller"),
+        ).prefetch_related(Prefetch("bids", queryset=bid_queryset, to_attr="auction_related_bids"))
+
+        if self.action == "seller_auctions":
+            queryset = queryset.filter(seller=self.request.user)
+        else:
+            queryset = queryset.filter(Q(stock__gt=0) | Q(auction_bid_count__gt=0))
+
+        category = self.request.query_params.get("category", "").strip()
+        if category:
+            queryset = queryset.filter(category__iexact=category)
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            queryset = queryset.filter(Q(name__icontains=search) | Q(description__icontains=search))
+
+        ordering = self.request.query_params.get("ordering", "ending_soon")
+        if ordering == "ending_soon":
+            return queryset.order_by("-created_at", "-pk")
+        if ordering == "price_ascending":
+            return queryset.order_by("price", "-created_at", "-pk")
+        if ordering == "price_descending":
+            return queryset.order_by("-price", "-created_at", "-pk")
+        return queryset.order_by("-created_at", "-pk")
+
+    def list(self, request, *args, **kwargs):
+        if request.query_params.get("ordering", "ending_soon") != "ending_soon":
+            return super().list(request, *args, **kwargs)
+
+        queryset = self.filter_queryset(self.get_queryset())
+        auctions = list(queryset)
+        for auction in auctions:
+            auction.auction_end_at = calculate_auction_end_at(
+                auction.auction_first_bid_at,
+                auction.auction_bid_count,
+            )
+        auctions.sort(
+            key=lambda auction: (
+                auction.auction_end_at is None,
+                auction.auction_end_at.timestamp() if auction.auction_end_at else float("inf"),
+                -auction.created_at.timestamp(),
+                -auction.pk,
+            ),
+        )
+        page = self.paginate_queryset(auctions)
+        serializer = self.get_serializer(page if page is not None else auctions, many=True)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
+
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
     def bid(self, request, pk=None):
-        listing = self.get_object()
-
-        if getattr(listing, "seller_id", None) == request.user.id:
-            return Response(
-                {"status": False, "message": "Penjual tidak dapat menawar barang miliknya sendiri."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if listing.bids.filter(status=Bid.Status.PENDING).exists():
-            return Response(
-                {
-                    "status": False,
-                    "message": "Sudah ada penawaran pending yang menunggu persetujuan penjual.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         serializer = BidSerializer(data=request.data)
         if not serializer.is_valid():
             return Response({"status": False, "errors": serializer.errors}, status=status.HTTP_400_BAD_REQUEST)
 
         amount = serializer.validated_data["amount"]
-        highest = listing.bids.filter(status=Bid.Status.APPROVED).order_by("-amount").first()
-        min_required = highest.amount if highest else getattr(listing, "price", 0)
+        now = timezone.now()
+        with transaction.atomic():
+            listing = get_object_or_404(Listing.objects.select_for_update(), pk=pk)
+            if not listing.is_available:
+                return Response(
+                    {"status": False, "message": "Barang ini tidak tersedia untuk ditawar."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if listing.seller_id == request.user.pk:
+                return Response(
+                    {"status": False, "message": "Penjual tidak dapat menawar barang miliknya sendiri."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
-        if amount <= min_required:
-            return Response(
-                {"status": False, "message": f"Penawaran harus lebih tinggi dari Rp{min_required:,.0f}."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            approved_bids = Bid.objects.filter(listing=listing, status=Bid.Status.APPROVED)
+            first_bid = approved_bids.order_by("approved_at", "pk").first()
+            if first_bid:
+                auction_end_at = calculate_auction_end_at(first_bid.approved_at, approved_bids.count())
+                if auction_end_at <= now:
+                    return Response(
+                        {"status": False, "message": "Lelang untuk barang ini sudah berakhir."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
 
-        try:
-            serializer.save(listing=listing, bidder=request.user)
-        except IntegrityError:
-            return Response(
-                {"status": False, "message": "Penawaran lain sedang diproses untuk item ini."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            if first_bid is None:
+                if Bid.objects.filter(listing=listing, status=Bid.Status.PENDING).exists():
+                    return Response(
+                        {"status": False, "message": "Tawaran pertama sedang menunggu persetujuan penjual."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                try:
+                    with transaction.atomic():
+                        bid = serializer.save(listing=listing, bidder=request.user, status=Bid.Status.PENDING)
+                except IntegrityError:
+                    return Response(
+                        {"status": False, "message": "Tawaran pertama sedang menunggu persetujuan penjual."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                message = "Tawaran pertama dikirim dan menunggu persetujuan penjual."
+            else:
+                highest = approved_bids.order_by("-amount", "approved_at", "pk").first()
+                if amount <= highest.amount:
+                    return Response(
+                        {
+                            "status": False,
+                            "message": "Tawaran harus lebih tinggi dari penawaran tertinggi saat ini.",
+                            "current_price": str(highest.amount),
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                bid = serializer.save(
+                    listing=listing,
+                    bidder=request.user,
+                    status=Bid.Status.APPROVED,
+                    approved_at=now,
+                )
+                message = "Tawaran berhasil diajukan."
+
+        auction = self.get_queryset().get(pk=listing.pk)
 
         return Response(
             {
                 "status": True,
-                "message": "Penawaran berhasil diajukan dan menunggu persetujuan penjual.",
-                "auction": AuctionListingSerializer(listing).data,
+                "message": message,
+                "bid": BidSerializer(bid, context=self.get_serializer_context()).data,
+                "auction": AuctionListingSerializer(auction, context=self.get_serializer_context()).data,
             },
             status=status.HTTP_201_CREATED,
         )
 
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated], url_path="my-bids")
     def my_bids(self, request):
-        bids = Bid.objects.filter(bidder=request.user).select_related("listing").order_by("-created_at")
-        return Response({"status": True, "results": BidSerializer(bids, many=True).data})
+        bids = Bid.objects.filter(bidder=request.user).select_related("listing", "listing__seller").order_by("-created_at")
+        page = self.paginate_queryset(bids)
+        results = BidSerializer(page if page is not None else bids, many=True, context=self.get_serializer_context()).data
+        if page is not None:
+            response = self.get_paginated_response(results)
+            response.data["status"] = True
+            return response
+        return Response({"status": True, "results": results})
+
+    @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated], url_path="seller-auctions")
+    def seller_auctions(self, request):
+        queryset = self.filter_queryset(self.get_queryset()).order_by("-created_at", "-pk")
+        page = self.paginate_queryset(queryset)
+        results = AuctionListingSerializer(
+            page if page is not None else queryset,
+            many=True,
+            context=self.get_serializer_context(),
+        ).data
+        if page is not None:
+            response = self.get_paginated_response(results)
+            response.data["status"] = True
+            return response
+        return Response({"status": True, "results": results})
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[IsAuthenticated],
+        url_path=r"offers/(?P<bid_id>[^/.]+)/decision",
+    )
+    def decide_offer(self, request, pk=None, bid_id=None):
+        decision = request.data.get("decision")
+        if decision not in ("approve", "reject"):
+            return Response(
+                {"status": False, "message": "Pilihan harus berupa approve atau reject."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            listing = get_object_or_404(
+                Listing.objects.select_for_update(),
+                pk=pk,
+                seller=request.user,
+                price__isnull=False,
+            )
+            bid = get_object_or_404(
+                Bid.objects.select_for_update(),
+                pk=bid_id,
+                listing=listing,
+                status=Bid.Status.PENDING,
+            )
+            if not listing.is_available:
+                return Response(
+                    {"status": False, "message": "Barang ini tidak tersedia untuk lelang."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if Bid.objects.filter(listing=listing, status=Bid.Status.APPROVED).exists():
+                return Response(
+                    {"status": False, "message": "Lelang untuk barang ini sudah dimulai."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            if decision == "approve":
+                bid.status = Bid.Status.APPROVED
+                bid.approved_at = timezone.now()
+                bid.save(update_fields=["status", "approved_at"])
+                message = "Tawaran disetujui. Lelang telah dimulai."
+            else:
+                bid.status = Bid.Status.REJECTED
+                bid.save(update_fields=["status"])
+                message = "Tawaran ditolak."
+
+        auction = self.get_queryset().get(pk=listing.pk)
+        return Response(
+            {
+                "status": True,
+                "message": message,
+                "bid": BidSerializer(bid, context=self.get_serializer_context()).data,
+                "auction": AuctionListingSerializer(auction, context=self.get_serializer_context()).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 # --- 3. ENDPOINT TRANSACTIONS & CARTS (FATHIR) ---
