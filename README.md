@@ -106,15 +106,90 @@ python manage.py check   # memeriksa konfigurasi proyek
 python manage.py test    # menjalankan test suite
 ```
 
-### Dasar REST API
+### API WearBack
 
-REST API memakai awalan `/api/v1/`. Daftarkan URL API aplikasi melalui `config/api_urls.py`.
-Untuk menerima JSON, kirim header `Accept: application/json`.
+Tambahkan alamat dari tabel di bawah ke `http://127.0.0.1:8000`. Ganti bagian seperti `<id>` dengan ID yang sesuai.
 
-- Endpoint memakai sesi login WearBack dan memerlukan autentikasi secara default. Tetapkan izin secara eksplisit untuk endpoint publik.
-- Untuk permintaan `POST`, `PUT`, `PATCH`, dan `DELETE` dengan autentikasi sesi, sertakan token CSRF melalui header `X-CSRFToken`.
-- Daftar yang memakai paginasi DRF mendukung `?page=2` dengan 20 item per halaman. Respons berisi `count`, `next`, `previous`, dan `results`.
-- Gunakan format galat bawaan DRF. Galat validasi dikelompokkan berdasarkan nama field atau `non_field_errors`. Galat seperti penolakan akses memakai `detail`.
+- Kirim header `Accept: application/json` untuk menerima JSON. Jika kamu mengirim data JSON, sertakan juga `Content-Type: application/json`.
+- Untuk API yang perlu login, masuk lewat `POST /api/auth/login/`. Simpan dan kirim cookie `sessionid` pada permintaan berikutnya.
+- Setelah login, buka `GET /` untuk mengambil cookie `csrftoken`. Pada `POST`, `PUT`, `PATCH`, dan `DELETE` yang memakai sesi, kirim kedua cookie dan isi header `X-CSRFToken` dengan nilai `csrftoken`.
+
+#### Akun dan profil
+
+| Metode | Alamat | Akses | Kegunaan |
+| --- | --- | --- | --- |
+| `POST` | `/api/auth/register/` | Tanpa login | Buat akun |
+| `POST` | `/api/auth/login/` | Tanpa login | Masuk |
+| `POST` | `/api/auth/logout/` | Perlu login | Keluar |
+| `GET` | `/api/auth/profile/` | Perlu login | Lihat profil sendiri |
+| `PATCH` | `/api/auth/profile/` | Perlu login | Ubah profil sendiri |
+| `GET` | `/api/` | Perlu login | Lihat tautan ke daftar lelang |
+
+Untuk daftar, kirim `email` dan `password`. Kamu juga bisa mengisi `first_name`, `last_name`, dan `location`. Setelah daftar, login untuk membuka sesi. Untuk login, kirim `email` atau `username` beserta `password`. Untuk ubah profil, kirim hanya data yang ingin kamu ubah, misalnya `{"location":"Depok"}`.
+
+#### Listing pakaian
+
+| Metode | Alamat | Akses | Kegunaan |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/listings/` | Publik | Lihat daftar dari yang terbaru |
+| `GET` | `/api/v1/listings/<id>/` | Publik | Lihat detail listing |
+| `POST` | `/api/v1/listings/` | Perlu login | Buat listing |
+| `PUT`, `PATCH` | `/api/v1/listings/<id>/` | Pemilik listing | Ubah listing |
+| `DELETE` | `/api/v1/listings/<id>/` | Pemilik listing | Hapus listing |
+
+Saat membuat listing, isi kelima kolom ini.
+
+```json
+{
+  "name": "Jaket denim",
+  "price": "150000.00",
+  "category": "outerwear",
+  "size": "M",
+  "condition": "good"
+}
+```
+
+Kirim harga dalam rupiah. Pakai titik untuk desimal dan hilangkan pemisah ribuan. `stock` bernilai `1` jika tidak diisi. Pakai alamat HTTPS jika mengisi `image_url`. API mengisi `seller` dari akun yang sedang login. `contact_email` dari listing hanya tampil kepada pengguna yang sudah login.
+
+Jika berhasil, membuat listing mendapat kode `201` dan menghapusnya mendapat `204`. Akun lain yang mencoba mengubah atau menghapus listing mendapat `404`. Jika ada penawaran yang masih menunggu atau sudah disetujui, permintaan ubah atau hapus mendapat `409`. Jika ada ulasan pembeli atau pesanan berbayar yang masih menunggu penjual, permintaan hapus juga mendapat `409`.
+
+#### Lelang
+
+| Metode | Alamat | Akses | Kegunaan |
+| --- | --- | --- | --- |
+| `GET` | `/api/auctions/` | Publik | Lihat daftar barang dan data lelang |
+| `GET` | `/api/auctions/<id>/` | Publik | Lihat detail lelang dan penawaran |
+| `POST` | `/api/auctions/<id>/bid/` | Perlu login | Ajukan penawaran |
+| `GET` | `/api/auctions/my-bids/` | Perlu login | Lihat penawaran sendiri |
+
+Gunakan ID listing pada alamat lelang. Untuk menawar, kirim jumlah dalam rupiah, misalnya `{"amount":"160000.00"}`. Penawaran baru berstatus `pending` dan menunggu keputusan penjual.
+
+#### Keranjang dan transaksi
+
+Semua alamat di bagian ini perlu login. Data yang tampil adalah milik akun yang sedang login.
+
+| Metode | Alamat | Kegunaan |
+| --- | --- | --- |
+| `GET`, `HEAD` | `/api/v1/cart/` | Lihat isi keranjang |
+| `POST` | `/api/v1/cart/add/<listing_id>/` | Tambah barang dengan ID listing |
+| `DELETE` | `/api/v1/cart/<item_id>/` | Hapus barang dengan ID dari keranjang |
+| `POST` | `/api/v1/cart/checkout/` | Buat pesanan dari barang yang dipilih |
+| `GET`, `HEAD` | `/api/v1/transactions/history/` | Lihat riwayat transaksi |
+
+Untuk menambah barang, kirim `{"quantity":2}`. Jumlah awal adalah `1` jika `quantity` tidak diisi. Jika barang sudah ada di keranjang, jumlahnya bertambah selama stok cukup.
+
+Untuk checkout, kirim `{"cart_item_ids":[12,15]}`. Ambil ID dari kolom `id` pada hasil `GET /api/v1/cart/`. Checkout membuat pesanan dengan batas bayar 10 menit dan menghapus barang yang dipesan dari keranjang. Total pesanan disimpan dalam rupiah bulat.
+
+#### Ulasan
+
+| Metode | Alamat | Akses | Kegunaan |
+| --- | --- | --- | --- |
+| `GET` | `/api/reviews/` | Perlu login | Lihat ulasan yang kamu tulis |
+| `GET` | `/api/reviews/<id>/` | Perlu login | Lihat satu ulasan yang kamu tulis |
+
+#### Daftar per halaman
+
+Daftar listing dan lelang memuat hingga 20 data per halaman. Daftar ulasan memuat hingga 10 data per halaman. Tambahkan `?page=2` pada alamat daftar untuk membuka halaman kedua. `results` berisi data di halaman itu, `count` berisi jumlah semua data, dan `next` serta `previous` berisi tautan ke halaman lain.
 
 ### Autentikasi dan SSO UI
 
