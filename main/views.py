@@ -1,6 +1,7 @@
 from datetime import timedelta
 import secrets
 import time
+import uuid
 from urllib.parse import urlencode, urlparse
 from xml.etree.ElementTree import ParseError
 
@@ -515,6 +516,7 @@ def checkout_cart(request):
             TransactionHistory.objects.create(
                 buyer=request.user,
                 listing=listing,
+                order_number=f"WB-{uuid.uuid4().hex[:8].upper()}",
                 item_name=listing.name,
                 item_image_url=listing.image_url or "",
                 price=listing.price * item.quantity,

@@ -35,7 +35,22 @@ if PRODUCTION and SECRET_KEY == 'django-insecure-wearback-local-development-only
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', str(not PRODUCTION)).lower() == 'true'
 
-ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,hudzaifah51-wearback.pws.cs.ui.ac.id').split(',')
+def configured_list(name, default=''):
+    return [item.strip() for item in os.getenv(name, default).split(',') if item.strip()]
+
+
+def configured_origins(name):
+    return [origin.rstrip('/') for origin in configured_list(name)]
+
+
+ALLOWED_HOSTS = list(
+    dict.fromkeys(
+        configured_list(
+            'ALLOWED_HOSTS',
+            'localhost,127.0.0.1,10.0.2.2,hudzaifah51-wearback.pws.cs.ui.ac.id',
+        ),
+    ),
+)
 
 SESSION_COOKIE_SECURE = PRODUCTION
 CSRF_COOKIE_SECURE = PRODUCTION
@@ -43,7 +58,7 @@ SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'None' if PRODUCTION else 'Lax'
 CSRF_COOKIE_SAMESITE = 'None' if PRODUCTION else 'Lax'
 SECURE_SSL_REDIRECT = PRODUCTION
-if os.getenv('TRUST_PROXY_HTTPS', 'false').lower() == 'true':
+if os.getenv('TRUST_PROXY_HTTPS', str(PRODUCTION)).lower() == 'true':
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Application definition
@@ -60,12 +75,14 @@ INSTALLED_APPS = [
     'listings',
     'reviews',
     'rest_framework',
+    "rest_framework.authtoken",
     'corsheaders',
 ]
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework.authentication.SessionAuthentication',
+        'config.csrf.TrustedOriginRegexSessionAuthentication',
+        'rest_framework.authentication.TokenAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -77,13 +94,13 @@ REST_FRAMEWORK = {
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
-    'django.middleware.csrf.CsrfViewMiddleware',
+    'config.csrf.TrustedOriginRegexCsrfMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'corsheaders.middleware.CorsMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -175,27 +192,45 @@ USE_I18N = True
 
 USE_TZ = True
 
-def configured_origins(name):
-    return [origin.strip().rstrip('/') for origin in os.getenv(name, '').split(',') if origin.strip()]
+LOCAL_HOSTS = {'localhost', '127.0.0.1', '10.0.2.2', '[::1]'}
+PRODUCTION_ORIGINS = [
+    f'https://{host}'
+    for host in ALLOWED_HOSTS
+    if host not in LOCAL_HOSTS and not host.startswith('.') and host != '*'
+]
+LOCAL_ORIGINS = [
+    'http://localhost:8000',
+    'http://127.0.0.1:8000',
+    'http://10.0.2.2:8000',
+]
+LOCAL_ORIGIN_REGEXES = [
+    r'^https?://localhost(:[0-9]+)?$',
+    r'^https?://127\.0\.0\.1(:[0-9]+)?$',
+    r'^https?://10\.0\.2\.2(:[0-9]+)?$',
+    r'^https?://\[::1\](:[0-9]+)?$',
+]
 
 CORS_ALLOWED_ORIGINS = list(
     dict.fromkeys(
         [
-            'http://localhost:58635',
-            'http://127.0.0.1:58635',
+            *PRODUCTION_ORIGINS,
+            *LOCAL_ORIGINS,
             *configured_origins('CORS_ALLOWED_ORIGINS'),
         ],
     ),
 )
+CORS_ALLOWED_ORIGIN_REGEXES = LOCAL_ORIGIN_REGEXES
 CSRF_TRUSTED_ORIGINS = list(
     dict.fromkeys(
         [
-            'http://localhost:58635',
-            'http://127.0.0.1:58635',
+            *PRODUCTION_ORIGINS,
+            *LOCAL_ORIGINS,
+            *configured_origins('CORS_ALLOWED_ORIGINS'),
             *configured_origins('CSRF_TRUSTED_ORIGINS'),
         ],
     ),
 )
+CSRF_TRUSTED_ORIGIN_REGEXES = LOCAL_ORIGIN_REGEXES
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 

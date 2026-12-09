@@ -1,4 +1,5 @@
 from datetime import timedelta
+import uuid
 
 from django.contrib.auth import authenticate, login, logout, get_user_model
 from django.db import IntegrityError, transaction
@@ -7,8 +8,10 @@ from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
+from config.csrf import TrustedOriginRegexSessionAuthentication as SessionAuthentication
 from rest_framework import viewsets, status
-from rest_framework.authentication import SessionAuthentication
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.authtoken.models import Token
 from rest_framework.decorators import (
     api_view,
     authentication_classes,
@@ -43,6 +46,7 @@ User = get_user_model()
 
 @csrf_exempt
 @api_view(["POST"])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def api_login(request):
     identifier = (request.data.get("email") or request.data.get("username") or "").strip()
@@ -61,16 +65,20 @@ def api_login(request):
         )
 
     login(request, user)
+
+    token, _ = Token.objects.get_or_create(user=user)
+
     return Response({
         "status": True,
         "message": "Login berhasil.",
+        "token": token.key,
         "user": UserProfileSerializer(user).data,
         "csrf_token": get_token(request),
     })
 
-
 @csrf_exempt
 @api_view(["POST"])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def api_register(request):
     serializer = RegisterSerializer(data=request.data)
@@ -111,7 +119,14 @@ def api_profile(request):
 
     serializer = UserProfileSerializer(request.user, data=request.data, partial=True)
     if serializer.is_valid():
-        serializer.save()
+        try:
+            with transaction.atomic():
+                serializer.save()
+        except IntegrityError:
+            return Response(
+                {"status": False, "errors": {"email": ["Email sudah terdaftar."]}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response({
             "status": True,
             "message": "Profil diperbarui.",
@@ -372,7 +387,7 @@ class SavedDropoffViewSet(viewsets.ModelViewSet):
 
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def transaction_history_list(request):
     now = timezone.now()
@@ -388,31 +403,55 @@ def transaction_history_list(request):
         updated_at=now,
     )
 
-    transactions = TransactionHistory.objects.filter(buyer=request.user).order_by("-created_at")
+    transactions = (
+        TransactionHistory.objects.filter(buyer=request.user)
+        .select_related("dropoff_location")
+        .order_by("-created_at")
+    )
     serializer = TransactionHistorySerializer(transactions, many=True, context={"request": request})
 
     return Response(serializer.data)
 
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_list(request):
-    cart_items = CartItem.objects.filter(buyer=request.user).select_related("listing").order_by("-created_at")
+    cart_items = (
+        CartItem.objects.filter(
+            buyer=request.user,
+            listing__isnull=False,
+            listing__price__isnull=False,
+        )
+        .select_related("listing")
+        .order_by("-created_at")
+    )
     serializer = CartItemSerializer(cart_items, many=True)
 
     return Response(serializer.data)
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_add(request, listing_id):
     listing = get_object_or_404(Listing, pk=listing_id)
 
+    if listing.seller_id == request.user.pk:
+        return Response(
+            {"error": "You cannot add your own listing to your cart."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
     if listing.bids.filter(status__in=["pending", "approved"]).exists():
         return Response(
             {"error": "This item is available through auction only."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if listing.price is None or listing.price <= 0:
+        return Response(
+            {"error": "This item does not have a valid price."},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -423,7 +462,10 @@ def cart_add(request, listing_id):
         )
 
     try:
-        quantity = int(request.data.get("quantity", 1))
+        raw_quantity = request.data.get("quantity", 1)
+        if isinstance(raw_quantity, bool):
+            raise ValueError("Boolean is not a valid quantity")
+        quantity = int(raw_quantity)
     except (TypeError, ValueError):
         return Response(
             {"error": "Invalid quantity."},
@@ -459,8 +501,87 @@ def cart_add(request, listing_id):
     return Response(serializer.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
+@api_view(["PATCH"])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
+@permission_classes([IsAuthenticated])
+def cart_update(request, item_id):
+    has_quantity = "quantity" in request.data
+    has_selected = "selected" in request.data
+    if not has_quantity and not has_selected:
+        return Response(
+            {"error": "Provide quantity or selected to update."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        cart_item = get_object_or_404(
+            CartItem.objects.select_related("listing").select_for_update(of=("self",)),
+            id=item_id,
+            buyer=request.user,
+        )
+        listing = cart_item.listing
+        if listing is None or listing.price is None or listing.price <= 0:
+            return Response(
+                {"error": "This listing is no longer available."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        update_fields = []
+        if has_quantity:
+            raw_quantity = request.data.get("quantity")
+            if isinstance(raw_quantity, bool):
+                return Response(
+                    {"error": "Invalid quantity."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                quantity = int(raw_quantity)
+            except (TypeError, ValueError):
+                return Response(
+                    {"error": "Invalid quantity."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if listing.bids.filter(status__in=[Bid.Status.PENDING, Bid.Status.APPROVED]).exists():
+                return Response(
+                    {"error": "This item is available through auction only."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if listing.stock <= 0:
+                return Response(
+                    {"error": "Item is out of stock."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if quantity < 1:
+                return Response(
+                    {"error": "Invalid quantity."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if quantity > listing.stock:
+                return Response(
+                    {"error": "Quantity exceeds available stock."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            cart_item.quantity = quantity
+            update_fields.append("quantity")
+
+        if has_selected:
+            selected = request.data.get("selected")
+            if not isinstance(selected, bool):
+                return Response(
+                    {"error": "Invalid selected value."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            cart_item.selected = selected
+            update_fields.append("selected")
+
+        cart_item.save(update_fields=update_fields)
+
+    serializer = CartItemSerializer(cart_item)
+    return Response(serializer.data, status=status.HTTP_200_OK)
+
+
 @api_view(["DELETE"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_delete(request, item_id):
     cart_item = get_object_or_404(CartItem, id=item_id, buyer=request.user)
@@ -470,7 +591,7 @@ def cart_delete(request, item_id):
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_checkout(request):
     input_serializer = CheckoutSerializer(data=request.data)
@@ -501,6 +622,11 @@ def cart_checkout(request):
                     {"error": "A listing in your cart no longer exists."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            if listing.seller_id == request.user.pk:
+                return Response(
+                    {"error": f"You cannot purchase your own listing ({listing.name})."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if listing.bids.filter(status__in=[Bid.Status.PENDING, Bid.Status.APPROVED]).exists():
                 return Response(
                     {"error": f"{listing.name} is in an auction and cannot be purchased through the cart."},
@@ -523,6 +649,7 @@ def cart_checkout(request):
             created.append(TransactionHistory.objects.create(
                 buyer=request.user,
                 listing=listing,
+                order_number=f"WB-{uuid.uuid4().hex[:8].upper()}",
                 item_name=listing.name,
                 item_image_url=listing.image_url or "",
                 price=listing.price * item.quantity,
