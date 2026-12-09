@@ -12,4 +12,5 @@ urlpatterns = [
     path("cart/add/<int:listing_id>/", api_views.cart_add, name="cart-add"),
     path("cart/checkout/", api_views.cart_checkout, name="cart-checkout"),
     path("cart/<int:item_id>/", api_views.cart_delete, name="cart-delete"),
+    path("cart/update/<int:item_id>/", api_views.cart_update, name="cart-update"),
 ]

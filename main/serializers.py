@@ -180,6 +180,19 @@ class CartItemSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "created_at"]
 
+    def validate_quantity(self, value):
+        if value < 1:
+            raise serializers.ValidationError(
+                "Quantity minimal 1."
+            )
+
+        if self.instance and self.instance.listing:
+            if value > self.instance.listing.stock:
+                raise serializers.ValidationError(
+                    "Quantity melebihi stok yang tersedia."
+                )
+
+        return value
 
 class CheckoutSerializer(serializers.Serializer):
     cart_item_ids = serializers.ListField(

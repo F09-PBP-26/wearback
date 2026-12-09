@@ -6,7 +6,8 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework import viewsets, status
-from rest_framework.authentication import SessionAuthentication
+from rest_framework.authentication import SessionAuthentication, TokenAuthentication
+from rest_framework.authtoken.models import Token
 from rest_framework.decorators import (
     api_view,
     authentication_classes,
@@ -36,6 +37,7 @@ User = get_user_model()
 
 @csrf_exempt
 @api_view(["POST"])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def api_login(request):
     identifier = (request.data.get("email") or request.data.get("username") or "").strip()
@@ -54,12 +56,15 @@ def api_login(request):
         )
 
     login(request, user)
+
+    token, _ = Token.objects.get_or_create(user=user)
+
     return Response({
         "status": True,
         "message": "Login berhasil.",
+        "token": token.key,
         "user": UserProfileSerializer(user).data,
     })
-
 
 @csrf_exempt
 @api_view(["POST"])
@@ -176,7 +181,7 @@ class AuctionViewSet(viewsets.ReadOnlyModelViewSet):
 # --- 3. ENDPOINT TRANSACTIONS & CARTS (FATHIR) ---
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def transaction_history_list(request):
     now = timezone.now()
@@ -199,7 +204,7 @@ def transaction_history_list(request):
 
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_list(request):
     cart_items = CartItem.objects.filter(buyer=request.user).select_related("listing").order_by("-created_at")
@@ -209,7 +214,7 @@ def cart_list(request):
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_add(request, listing_id):
     listing = get_object_or_404(Listing, pk=listing_id)
@@ -264,7 +269,7 @@ def cart_add(request, listing_id):
 
 
 @api_view(["DELETE"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_delete(request, item_id):
     cart_item = get_object_or_404(CartItem, id=item_id, buyer=request.user)
@@ -272,9 +277,47 @@ def cart_delete(request, item_id):
 
     return Response(status=status.HTTP_204_NO_CONTENT)
 
+@api_view(["PATCH"])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
+@permission_classes([IsAuthenticated])
+def cart_update(request, item_id):
+    cart_item = get_object_or_404(
+        CartItem.objects.select_related("listing"),
+        id=item_id,
+        buyer=request.user
+    )
+
+    serializer = CartItemSerializer(
+        cart_item,
+        data=request.data,
+        partial=True
+    )
+
+    serializer.is_valid(raise_exception=True)
+
+    quantity = serializer.validated_data.get(
+        "quantity",
+        cart_item.quantity
+    )
+
+    if cart_item.listing is None:
+        return Response(
+            {"error": "This listing no longer exists."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if quantity < 1 or quantity > cart_item.listing.stock:
+        return Response(
+            {"error": "Invalid quantity or quantity exceeds available stock."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    serializer.save()
+
+    return Response(serializer.data)
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_checkout(request):
     input_serializer = CheckoutSerializer(data=request.data)
