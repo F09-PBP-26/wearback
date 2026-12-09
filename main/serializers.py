@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from rest_framework import serializers
 from listings.models import Listing
 from main.auction_utils import calculate_auction_end_at, format_rupiah
-from main.models import Bid, CartItem, TransactionHistory
+from main.models import Bid, CartItem, DropoffLocation, TransactionHistory
 
 User = get_user_model()
 
@@ -22,6 +22,17 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
     def get_full_name(self, obj):
         return obj.get_full_name() or obj.email or obj.username
+
+    def validate_email(self, value):
+        email = (value or "").strip().lower()
+        if not email:
+            return None
+        queryset = User.objects.filter(email__iexact=email)
+        if self.instance is not None:
+            queryset = queryset.exclude(pk=self.instance.pk)
+        if queryset.exists():
+            raise serializers.ValidationError("Email sudah terdaftar.")
+        return email
 
 
 class RegisterSerializer(serializers.ModelSerializer):
@@ -207,18 +218,26 @@ class AuctionListingSerializer(serializers.ModelSerializer):
 
 class TransactionHistorySerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    dropoff_location = serializers.SerializerMethodField()
 
     class Meta:
         model = TransactionHistory
         fields = [
-            "id", "order_number",
+            "id", "order_number", "listing",
             "item_name", "item_image_url", "item_summary",
             "price", "item_count",
             "seller_name",
             "status", "status_display", "status_message",
+            "dropoff_location",
             "payment_deadline", "created_at", "updated_at", "completed_at",
         ]
         read_only_fields = fields
+
+    def get_dropoff_location(self, obj):
+        try:
+            return obj.dropoff_location.address
+        except DropoffLocation.DoesNotExist:
+            return None
 
 
 class CartItemSerializer(serializers.ModelSerializer):
@@ -241,12 +260,21 @@ class CartItemSerializer(serializers.ModelSerializer):
         source="listing.stock",
         read_only=True
     )
+    size = serializers.CharField(
+        source="listing.size",
+        read_only=True
+    )
+    condition = serializers.CharField(
+        source="listing.get_condition_display",
+        read_only=True
+    )
 
     class Meta:
         model = CartItem
         fields = [
             "id", "listing_id",
             "listing_name", "listing_price", "listing_image", "listing_stock",
+            "size", "condition",
             "quantity", "selected", "created_at",
         ]
         read_only_fields = ["id", "created_at"]
