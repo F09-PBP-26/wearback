@@ -82,3 +82,72 @@ class SavedDropoffApiTests(TestCase):
         )
         self.assertEqual(saved.status_code, 201)
         self.assertEqual(saved.data['name'], 'Kantor')
+
+    def test_validation_and_default_name(self):
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+
+        for invalid in (
+            {'name': 'Rumah', 'address': '   ', 'latitude': -6.2, 'longitude': 106.8},
+            {'name': 'Rumah', 'address': 'Jl. Mawar', 'latitude': 95.0, 'longitude': 106.8},
+            {'name': 'Rumah', 'address': 'Jl. Mawar', 'latitude': -6.2, 'longitude': -181.0},
+        ):
+            with self.subTest(invalid=invalid):
+                response = client.post(ENDPOINT, invalid, format='json')
+                self.assertEqual(response.status_code, 400)
+
+        defaulted = client.post(
+            ENDPOINT,
+            {'name': '   ', 'address': '  Jl. Margonda, Depok  ', 'latitude': -6.37, 'longitude': 106.83},
+            format='json',
+        )
+        self.assertEqual(defaulted.status_code, 201)
+        self.assertEqual(defaulted.data['name'], 'Alamat Drop-off')
+        self.assertEqual(defaulted.data['address'], 'Jl. Margonda, Depok')
+
+    def test_token_authentication_can_read_and_write_saved_dropoffs(self):
+        client = APIClient()
+        login = client.post(
+            reverse('main:api_login'),
+            {'email': self.user.email, 'password': PASSWORD},
+            format='json',
+        )
+        self.assertEqual(login.status_code, 200)
+        token = login.data['token']
+
+        token_client = APIClient()
+        token_client.credentials(HTTP_AUTHORIZATION=f'Token {token}')
+        created = token_client.post(
+            ENDPOINT,
+            {'name': 'Kampus', 'address': 'Fasilkom UI', 'latitude': -6.364, 'longitude': 106.828},
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+        listed = token_client.get(ENDPOINT)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual([item['name'] for item in listed.data], ['Kampus'])
+
+    def test_mobile_api_dropoff_renders_in_web_profile_modal(self):
+        api_client = APIClient()
+        api_client.force_authenticate(user=self.user)
+        created = api_client.post(
+            ENDPOINT,
+            {'name': 'Kost Depok', 'address': 'Jl. Kutek No. 5', 'latitude': -6.365, 'longitude': 106.821},
+            format='json',
+        )
+        self.assertEqual(created.status_code, 201)
+
+        self.client.force_login(self.user)
+        home = self.client.get(reverse('main:show_main'))
+        self.assertContains(home, 'Saved drop-off addresses')
+        self.assertContains(home, 'Kost Depok')
+        self.assertContains(home, 'Jl. Kutek No. 5')
+
+        delete_url = reverse('main:delete_saved_dropoff', args=[created.data['id']])
+        self.client.force_login(self.other_user)
+        self.assertEqual(self.client.post(delete_url, {'next': '/'}).status_code, 404)
+
+        self.client.force_login(self.user)
+        deleted = self.client.post(delete_url, {'next': '/'})
+        self.assertRedirects(deleted, '/')
+        self.assertEqual(api_client.get(ENDPOINT).data, [])

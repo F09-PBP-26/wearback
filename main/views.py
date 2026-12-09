@@ -78,6 +78,7 @@ def page_context(request):
             request.user.email and request.user.first_name and request.user.last_name
             and request.user.location
         )
+        context['saved_dropoffs'] = SavedDropoff.objects.filter(user=request.user)
         if (not context['sso_linked']
                 and not context['profile_complete']):
             context['auth_initial_mode'] = 'profile'
@@ -377,22 +378,39 @@ def dropoff_locations(request, transaction_id):
                 field.disabled = True
         elif request.method == 'POST' and form.is_valid():
             DropoffLocation.objects.update_or_create(transaction=order, defaults=form.cleaned_data)
-            SavedDropoff.objects.get_or_create(
+            saved_lat = float(form.cleaned_data['latitude'])
+            saved_lng = float(form.cleaned_data['longitude'])
+            if not SavedDropoff.objects.filter(
                 user=request.user,
-                name='Alamat Drop-off',
                 address=form.cleaned_data['address'],
-                latitude=form.cleaned_data['latitude'],
-                longitude=form.cleaned_data['longitude'],
-            )
+                latitude=saved_lat,
+                longitude=saved_lng,
+            ).exists():
+                SavedDropoff.objects.create(
+                    user=request.user,
+                    name='Alamat Drop-off',
+                    address=form.cleaned_data['address'],
+                    latitude=saved_lat,
+                    longitude=saved_lng,
+                )
             messages.success(request, 'Drop-off location saved. You can now continue to payment.')
             return redirect('main:dropoff', transaction_id=order.pk)
     context = page_context(request)
     context.update(
         transaction=order, form=form, dropoff_location=location,
-        saved_dropoffs=SavedDropoff.objects.filter(user=request.user),
         payment_ready=bool(location and order.status == 'ongoing' and not form.is_bound),
     )
     return render(request, 'dropoff.html', context, status=400 if request.method == 'POST' else 200)
+
+
+@login_required
+@never_cache
+@require_POST
+def delete_saved_dropoff(request, dropoff_id):
+    saved_dropoff = get_object_or_404(SavedDropoff, pk=dropoff_id, user=request.user)
+    saved_dropoff.delete()
+    messages.success(request, 'Saved drop-off address removed.')
+    return redirect(safe_next(request, request.POST.get('next')))
 
 
 def _expire_payment(order):

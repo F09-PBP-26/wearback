@@ -82,5 +82,33 @@
       link SSO UI.
     </p>
   </form>
+
+  <section class="profile-saved-dropoffs" aria-labelledby="profile-saved-dropoffs-title">
+    <h3 class="profile-saved-dropoffs-title" id="profile-saved-dropoffs-title">
+      Saved drop-off addresses
+    </h3>
+    {% for saved_dropoff in saved_dropoffs %}
+    <article class="profile-saved-dropoff-item">
+      <div class="profile-saved-dropoff-copy">
+        <strong>{{ saved_dropoff.name }}</strong>
+        <p>{{ saved_dropoff.address }}</p>
+        <small>{{ saved_dropoff.latitude|floatformat:6 }}, {{ saved_dropoff.longitude|floatformat:6 }}</small>
+      </div>
+      <form
+        class="profile-saved-dropoff-delete"
+        action="{% url 'main:delete_saved_dropoff' saved_dropoff.pk %}"
+        method="post"
+      >
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}" />
+        <button class="profile-saved-dropoff-remove" type="submit">Remove</button>
+      </form>
+    </article>
+    {% empty %}
+    <p class="profile-saved-dropoffs-empty">
+      No saved drop-off addresses yet. Save one from the mobile app or an order checkout.
+    </p>
+    {% endfor %}
+  </section>
 </div>
 {% endif %}

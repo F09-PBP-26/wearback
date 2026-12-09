@@ -25,6 +25,7 @@ urlpatterns = [
     path("transactions/", views.transaction_history, name="transaction_history"),
     path('transactions/<int:transaction_id>/review/', transaction_review, name='transaction_review'),
     path('dropoff/<int:transaction_id>/', views.dropoff_locations, name='dropoff'),
+    path('dropoff/saved/<int:dropoff_id>/delete/', views.delete_saved_dropoff, name='delete_saved_dropoff'),
     path('transactions/<int:transaction_id>/pay/', views.pay_transaction, name='pay_transaction'),
 
     # Cart

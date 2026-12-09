@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
 
-from main.models import SSOIdentity, User
+from main.models import DropoffLocation, SSOIdentity, SavedDropoff, User
 
 
 class WearBackUserCreationForm(UserCreationForm):
@@ -32,3 +32,15 @@ class SSOIdentityAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+@admin.register(SavedDropoff)
+class SavedDropoffAdmin(admin.ModelAdmin):
+    list_display = ('name', 'user', 'address', 'latitude', 'longitude', 'updated_at')
+    search_fields = ('name', 'address', 'user__username', 'user__email')
+
+
+@admin.register(DropoffLocation)
+class DropoffLocationAdmin(admin.ModelAdmin):
+    list_display = ('transaction', 'address', 'latitude', 'longitude', 'updated_at')
+    search_fields = ('address', 'transaction__order_number')

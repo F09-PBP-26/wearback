@@ -7,7 +7,7 @@
 
 {% block page_css %}
 <link rel="stylesheet" href="{% static 'css/style.css' %}?v=47">
-<link rel="stylesheet" href="{% static 'css/dropoff.css' %}?v=10">
+<link rel="stylesheet" href="{% static 'css/dropoff.css' %}?v=11">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 {% endblock page_css %}
 
@@ -135,11 +135,35 @@
 
             <section class="checkout-card saved-dropoffs-card">
                 <h2>Saved drop-off addresses</h2>
+                <p class="location-instruction">Synced with your WearBack account across web and mobile.</p>
                 {% for saved_dropoff in saved_dropoffs %}
                     <article class="saved-dropoff-item">
-                        <h3>{{ saved_dropoff.name }}</h3>
-                        <p>{{ saved_dropoff.address }}</p>
-                        <small>{{ saved_dropoff.latitude }}, {{ saved_dropoff.longitude }}</small>
+                        <div class="saved-dropoff-meta">
+                            <h3>{{ saved_dropoff.name }}</h3>
+                            <p>{{ saved_dropoff.address }}</p>
+                            <small>{{ saved_dropoff.latitude|floatformat:6 }}, {{ saved_dropoff.longitude|floatformat:6 }}</small>
+                        </div>
+                        <div class="saved-dropoff-actions">
+                            {% if transaction.status == 'ongoing' %}
+                                <button
+                                    type="button"
+                                    class="saved-dropoff-use-button"
+                                    data-saved-address="{{ saved_dropoff.address }}"
+                                    data-saved-lat="{{ saved_dropoff.latitude|floatformat:6 }}"
+                                    data-saved-lng="{{ saved_dropoff.longitude|floatformat:6 }}"
+                                >
+                                    Use address
+                                </button>
+                            {% endif %}
+                            <form
+                                method="post"
+                                action="{% url 'main:delete_saved_dropoff' saved_dropoff.pk %}"
+                            >
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                <button type="submit" class="saved-dropoff-remove-button">Remove</button>
+                            </form>
+                        </div>
                     </article>
                 {% empty %}
                     <p class="location-instruction">No saved drop-off addresses yet.</p>
@@ -245,7 +269,7 @@
 
 
 
-<script src="{% static 'js/dropoff.js' %}?v=5"></script>
+<script src="{% static 'js/dropoff.js' %}?v=6"></script>
 <script src="{% static 'js/transactions.js' %}?v=3"></script>
 
 {% endblock content %}

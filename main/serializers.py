@@ -1,3 +1,4 @@
+import math
 import uuid
 from decimal import Decimal
 from django.utils import timezone
@@ -294,10 +295,40 @@ class CartItemSerializer(serializers.ModelSerializer):
         return value
 
 class SavedDropoffSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=True,
+        default="Alamat Drop-off",
+    )
+    address = serializers.CharField(allow_blank=False, trim_whitespace=True)
+    latitude = serializers.FloatField(min_value=-90.0, max_value=90.0)
+    longitude = serializers.FloatField(min_value=-180.0, max_value=180.0)
+
     class Meta:
         model = SavedDropoff
         fields = ["id", "name", "address", "latitude", "longitude", "updated_at"]
         read_only_fields = ["id", "updated_at"]
+
+    def validate_name(self, value):
+        cleaned = value.strip()
+        return cleaned or "Alamat Drop-off"
+
+    def validate_address(self, value):
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("Address is required.")
+        return cleaned
+
+    def validate_latitude(self, value):
+        if not math.isfinite(value):
+            raise serializers.ValidationError("Latitude must be a finite number.")
+        return value
+
+    def validate_longitude(self, value):
+        if not math.isfinite(value):
+            raise serializers.ValidationError("Longitude must be a finite number.")
+        return value
 
 
 class CheckoutSerializer(serializers.Serializer):

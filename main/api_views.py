@@ -375,7 +375,7 @@ class AuctionViewSet(viewsets.ReadOnlyModelViewSet):
 
 class SavedDropoffViewSet(viewsets.ModelViewSet):
     serializer_class = SavedDropoffSerializer
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = [SessionAuthentication, TokenAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = None
 

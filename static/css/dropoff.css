@@ -327,6 +327,78 @@
     font-size: 12px;
 }
 
+/* ---------- Saved drop-off addresses ---------- */
+
+.saved-dropoff-item {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--color-listing-border);
+    border-radius: 8px;
+    background: #fafbf9;
+}
+
+.saved-dropoff-item + .saved-dropoff-item {
+    margin-top: 10px;
+}
+
+.saved-dropoff-meta h3 {
+    margin-bottom: 4px;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.saved-dropoff-meta p {
+    margin-bottom: 4px;
+    color: var(--color-listing-muted);
+    font-size: 13px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.saved-dropoff-meta small {
+    color: var(--color-listing-muted);
+    font-size: 11px;
+}
+
+.saved-dropoff-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.saved-dropoff-use-button,
+.saved-dropoff-remove-button {
+    padding: 8px 12px;
+    border-radius: 7px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.saved-dropoff-use-button {
+    border: 1px solid var(--color-primary);
+    background: var(--color-white);
+    color: var(--color-primary);
+}
+
+.saved-dropoff-use-button:hover {
+    background: var(--color-field);
+}
+
+.saved-dropoff-remove-button {
+    border: 1px solid #d5b4ae;
+    background: var(--color-white);
+    color: #a23d32;
+}
+
+.saved-dropoff-remove-button:hover {
+    background: #fdf2f0;
+}
+
 /* ---------- Payment ---------- */
 
 .payment-total {
