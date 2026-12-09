@@ -81,7 +81,7 @@ INSTALLED_APPS = [
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework.authentication.SessionAuthentication',
+        'config.csrf.TrustedOriginRegexSessionAuthentication',
         'rest_framework.authentication.TokenAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
@@ -96,9 +96,8 @@ MIDDLEWARE = [
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
-    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
-    'django.middleware.csrf.CsrfViewMiddleware',
+    'config.csrf.TrustedOriginRegexCsrfMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -203,8 +202,12 @@ LOCAL_ORIGINS = [
     'http://localhost:8000',
     'http://127.0.0.1:8000',
     'http://10.0.2.2:8000',
-    'http://localhost:58635',
-    'http://127.0.0.1:58635',
+]
+LOCAL_ORIGIN_REGEXES = [
+    r'^https?://localhost(:[0-9]+)?$',
+    r'^https?://127\.0\.0\.1(:[0-9]+)?$',
+    r'^https?://10\.0\.2\.2(:[0-9]+)?$',
+    r'^https?://\[::1\](:[0-9]+)?$',
 ]
 
 CORS_ALLOWED_ORIGINS = list(
@@ -216,11 +219,7 @@ CORS_ALLOWED_ORIGINS = list(
         ],
     ),
 )
-CORS_ALLOWED_ORIGIN_REGEXES = [
-    r'^https?://localhost(:\d+)?$',
-    r'^https?://127\.0\.0\.1(:\d+)?$',
-    r'^https?://10\.0\.2\.2(:\d+)?$',
-]
+CORS_ALLOWED_ORIGIN_REGEXES = LOCAL_ORIGIN_REGEXES
 CSRF_TRUSTED_ORIGINS = list(
     dict.fromkeys(
         [
@@ -231,6 +230,7 @@ CSRF_TRUSTED_ORIGINS = list(
         ],
     ),
 )
+CSRF_TRUSTED_ORIGIN_REGEXES = LOCAL_ORIGIN_REGEXES
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
