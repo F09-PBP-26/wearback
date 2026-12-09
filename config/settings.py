@@ -75,12 +75,14 @@ INSTALLED_APPS = [
     'listings',
     'reviews',
     'rest_framework',
+    "rest_framework.authtoken",
     'corsheaders',
 ]
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'config.csrf.TrustedOriginRegexSessionAuthentication',
+        'rest_framework.authentication.TokenAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',

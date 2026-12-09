@@ -10,6 +10,8 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from config.csrf import TrustedOriginRegexSessionAuthentication as SessionAuthentication
 from rest_framework import viewsets, status
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.authtoken.models import Token
 from rest_framework.decorators import (
     api_view,
     authentication_classes,
@@ -62,13 +64,16 @@ def api_login(request):
         )
 
     login(request, user)
+
+    token, _ = Token.objects.get_or_create(user=user)
+
     return Response({
         "status": True,
         "message": "Login berhasil.",
+        "token": token.key,
         "user": UserProfileSerializer(user).data,
         "csrf_token": get_token(request),
     })
-
 
 @csrf_exempt
 @api_view(["POST"])
@@ -368,7 +373,7 @@ class AuctionViewSet(viewsets.ReadOnlyModelViewSet):
 # --- 3. ENDPOINT TRANSACTIONS & CARTS (FATHIR) ---
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def transaction_history_list(request):
     now = timezone.now()
@@ -395,7 +400,7 @@ def transaction_history_list(request):
 
 
 @api_view(["GET", "HEAD"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_list(request):
     cart_items = (
@@ -413,7 +418,7 @@ def cart_list(request):
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_add(request, listing_id):
     listing = get_object_or_404(Listing, pk=listing_id)
@@ -483,7 +488,7 @@ def cart_add(request, listing_id):
 
 
 @api_view(["PATCH"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_update(request, item_id):
     has_quantity = "quantity" in request.data
@@ -562,7 +567,7 @@ def cart_update(request, item_id):
 
 
 @api_view(["DELETE"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_delete(request, item_id):
     cart_item = get_object_or_404(CartItem, id=item_id, buyer=request.user)
@@ -572,7 +577,7 @@ def cart_delete(request, item_id):
 
 
 @api_view(["POST"])
-@authentication_classes([SessionAuthentication])
+@authentication_classes([TokenAuthentication, SessionAuthentication])
 @permission_classes([IsAuthenticated])
 def cart_checkout(request):
     input_serializer = CheckoutSerializer(data=request.data)

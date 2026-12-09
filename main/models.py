@@ -109,7 +109,7 @@ class CartItem(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        item_name = self.listing.name if self.listing else "Deleted item"
+        item_name = self.listing.name if self.listing else "Deleted listing"
         return f"{item_name} - {self.buyer}"
 
 
