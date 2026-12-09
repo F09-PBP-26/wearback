@@ -607,6 +607,143 @@ class ApiSessionAuthTests(TestCase):
         self.assertNotIn('Access-Control-Allow-Origin', blocked)
 
 
+class LocalOriginCorsAndCsrfTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username='dynamic-port-user',
+            email='dynamic-port@example.test',
+            password=PASSWORD,
+        )
+        cls.seller = User.objects.create_user(
+            username='dynamic-port-seller',
+            email='dynamic-port-seller@example.test',
+            password=PASSWORD,
+        )
+        cls.listing = Listing.objects.create(
+            seller=cls.seller,
+            name='Canvas Jacket',
+            price=Decimal('120000.00'),
+            stock=10,
+        )
+
+    def test_local_origins_only_hardcode_port_8000(self):
+        self.assertEqual(
+            settings.LOCAL_ORIGINS,
+            [
+                'http://localhost:8000',
+                'http://127.0.0.1:8000',
+                'http://10.0.2.2:8000',
+            ],
+        )
+        for origin in ('http://localhost:58635', 'http://127.0.0.1:58635'):
+            self.assertNotIn(origin, settings.LOCAL_ORIGINS)
+            self.assertNotIn(origin, settings.CORS_ALLOWED_ORIGINS)
+            self.assertNotIn(origin, settings.CSRF_TRUSTED_ORIGINS)
+
+    def test_randomized_localhost_ports_pass_cors_and_csrf_for_api_and_django_views(self):
+        for origin in (
+            'http://localhost:54321',
+            'http://127.0.0.1:61234',
+            'http://10.0.2.2:41234',
+            'http://[::1]:52345',
+        ):
+            with self.subTest(origin=origin):
+                preflight = APIClient().options(
+                    reverse('main:api_profile'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD='PATCH',
+                    HTTP_ACCESS_CONTROL_REQUEST_HEADERS='content-type,x-csrftoken',
+                )
+                self.assertEqual(preflight.status_code, 200)
+                self.assertEqual(preflight['Access-Control-Allow-Origin'], origin)
+                self.assertEqual(preflight['Access-Control-Allow-Credentials'], 'true')
+
+                client = APIClient(enforce_csrf_checks=True)
+                login = client.post(
+                    reverse('main:api_login'),
+                    {'email': self.user.email, 'password': PASSWORD},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                )
+                self.assertEqual(login.status_code, 200)
+                csrf_token = login.data['csrf_token']
+
+                missing_token = client.patch(
+                    reverse('main:api_profile'),
+                    {'location': 'Depok'},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                )
+                self.assertEqual(missing_token.status_code, 403)
+
+                update = client.patch(
+                    reverse('main:api_profile'),
+                    {'location': 'Depok'},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(update.status_code, 200)
+                self.assertEqual(update['Access-Control-Allow-Origin'], origin)
+
+                add_to_cart = client.post(
+                    reverse('api:cart-add', args=[self.listing.pk]),
+                    {'quantity': 1},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertIn(add_to_cart.status_code, (200, 201))
+
+                django_logout = client.post(
+                    reverse('main:logout'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(django_logout.status_code, 302)
+
+    def test_untrusted_origins_are_rejected_for_cors_and_csrf(self):
+        client = APIClient(enforce_csrf_checks=True)
+        login = client.post(
+            reverse('main:api_login'),
+            {'email': self.user.email, 'password': PASSWORD},
+            format='json',
+            HTTP_ORIGIN='http://localhost:54321',
+        )
+        csrf_token = login.data['csrf_token']
+
+        for origin in (
+            'https://untrusted.example',
+            'http://localhost.evil.example',
+            'http://127.0.0.1.evil.example',
+            'http://localhost:54321@evil.example',
+        ):
+            with self.subTest(origin=origin):
+                preflight = APIClient().options(
+                    reverse('main:api_profile'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD='PATCH',
+                )
+                self.assertNotIn('Access-Control-Allow-Origin', preflight)
+
+                patch_response = client.patch(
+                    reverse('main:api_profile'),
+                    {'location': 'Blocked'},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(patch_response.status_code, 403)
+
+                django_response = client.post(
+                    reverse('main:logout'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(django_response.status_code, 403)
+
+
 @override_settings(SSO_SERVER_URL='https://sso.ui.ac.id/cas2/', SSO_CAS_VERSION='2', SSO_TIMEOUT=8)
 class CASClientTests(TestCase):
     @patch('requests.Session.request')
