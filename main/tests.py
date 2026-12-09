@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 from requests import Response, Timeout
 
 from listings.models import Listing
-from main.models import Bid, CartItem, SSOIdentity, TransactionHistory
+from main.models import Bid, CartItem, DropoffLocation, SSOIdentity, TransactionHistory
 from main.sso import cas_client
 
 User = get_user_model()
@@ -605,6 +605,307 @@ class ApiSessionAuthTests(TestCase):
             HTTP_ACCESS_CONTROL_REQUEST_METHOD='PATCH',
         )
         self.assertNotIn('Access-Control-Allow-Origin', blocked)
+
+    def test_profile_patch_rejects_duplicate_email_with_400(self):
+        User.objects.create_user(
+            username='other-member',
+            email='taken@example.test',
+            password=PASSWORD,
+        )
+        client = APIClient(enforce_csrf_checks=True)
+        origin = 'http://localhost:58635'
+        login = client.post(
+            reverse('main:api_login'),
+            {'email': self.user.email, 'password': PASSWORD},
+            format='json',
+            HTTP_ORIGIN=origin,
+        )
+        response = client.patch(
+            reverse('main:api_profile'),
+            {'email': 'TAKEN@example.test'},
+            format='json',
+            HTTP_ORIGIN=origin,
+            HTTP_X_CSRFTOKEN=login.data['csrf_token'],
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.data['status'])
+        self.assertIn('email', response.data['errors'])
+
+    def test_login_succeeds_even_with_existing_session_cookie_and_no_csrf_header(self):
+        client = APIClient(enforce_csrf_checks=True)
+        origin = 'http://localhost:58635'
+        first = client.post(
+            reverse('main:api_login'),
+            {'email': self.user.email, 'password': PASSWORD},
+            format='json',
+            HTTP_ORIGIN=origin,
+        )
+        self.assertEqual(first.status_code, 200)
+        second = client.post(
+            reverse('main:api_login'),
+            {'email': self.user.email, 'password': PASSWORD},
+            format='json',
+            HTTP_ORIGIN=origin,
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.data['csrf_token'])
+
+
+class LocalOriginCorsAndCsrfTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username='dynamic-port-user',
+            email='dynamic-port@example.test',
+            password=PASSWORD,
+        )
+        cls.seller = User.objects.create_user(
+            username='dynamic-port-seller',
+            email='dynamic-port-seller@example.test',
+            password=PASSWORD,
+        )
+        cls.listing = Listing.objects.create(
+            seller=cls.seller,
+            name='Canvas Jacket',
+            price=Decimal('120000.00'),
+            stock=10,
+        )
+
+    def test_local_origins_only_hardcode_port_8000(self):
+        self.assertEqual(
+            settings.LOCAL_ORIGINS,
+            [
+                'http://localhost:8000',
+                'http://127.0.0.1:8000',
+                'http://10.0.2.2:8000',
+            ],
+        )
+        for origin in ('http://localhost:58635', 'http://127.0.0.1:58635'):
+            self.assertNotIn(origin, settings.LOCAL_ORIGINS)
+            self.assertNotIn(origin, settings.CORS_ALLOWED_ORIGINS)
+            self.assertNotIn(origin, settings.CSRF_TRUSTED_ORIGINS)
+
+    def test_randomized_localhost_ports_pass_cors_and_csrf_for_api_and_django_views(self):
+        for origin in (
+            'http://localhost:54321',
+            'http://127.0.0.1:61234',
+            'http://10.0.2.2:41234',
+            'http://[::1]:52345',
+        ):
+            with self.subTest(origin=origin):
+                preflight = APIClient().options(
+                    reverse('main:api_profile'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD='PATCH',
+                    HTTP_ACCESS_CONTROL_REQUEST_HEADERS='content-type,x-csrftoken',
+                )
+                self.assertEqual(preflight.status_code, 200)
+                self.assertEqual(preflight['Access-Control-Allow-Origin'], origin)
+                self.assertEqual(preflight['Access-Control-Allow-Credentials'], 'true')
+
+                client = APIClient(enforce_csrf_checks=True)
+                login = client.post(
+                    reverse('main:api_login'),
+                    {'email': self.user.email, 'password': PASSWORD},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                )
+                self.assertEqual(login.status_code, 200)
+                csrf_token = login.data['csrf_token']
+
+                missing_token = client.patch(
+                    reverse('main:api_profile'),
+                    {'location': 'Depok'},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                )
+                self.assertEqual(missing_token.status_code, 403)
+
+                update = client.patch(
+                    reverse('main:api_profile'),
+                    {'location': 'Depok'},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(update.status_code, 200)
+                self.assertEqual(update['Access-Control-Allow-Origin'], origin)
+
+                add_to_cart = client.post(
+                    reverse('api:cart-add', args=[self.listing.pk]),
+                    {'quantity': 1},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertIn(add_to_cart.status_code, (200, 201))
+
+                django_logout = client.post(
+                    reverse('main:logout'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(django_logout.status_code, 302)
+
+    def test_untrusted_origins_are_rejected_for_cors_and_csrf(self):
+        client = APIClient(enforce_csrf_checks=True)
+        login = client.post(
+            reverse('main:api_login'),
+            {'email': self.user.email, 'password': PASSWORD},
+            format='json',
+            HTTP_ORIGIN='http://localhost:54321',
+        )
+        csrf_token = login.data['csrf_token']
+
+        for origin in (
+            'https://untrusted.example',
+            'http://localhost.evil.example',
+            'http://127.0.0.1.evil.example',
+            'http://localhost:54321@evil.example',
+        ):
+            with self.subTest(origin=origin):
+                preflight = APIClient().options(
+                    reverse('main:api_profile'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD='PATCH',
+                )
+                self.assertNotIn('Access-Control-Allow-Origin', preflight)
+
+                patch_response = client.patch(
+                    reverse('main:api_profile'),
+                    {'location': 'Blocked'},
+                    format='json',
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(patch_response.status_code, 403)
+
+                django_response = client.post(
+                    reverse('main:logout'),
+                    HTTP_ORIGIN=origin,
+                    HTTP_X_CSRFTOKEN=csrf_token,
+                )
+                self.assertEqual(django_response.status_code, 403)
+
+
+class CartAndTransactionApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.seller = User.objects.create_user(
+            username='api-cart-seller',
+            email='api-cart-seller@example.test',
+            first_name='Siti',
+            last_name='Penjual',
+            password=PASSWORD,
+        )
+        cls.buyer = User.objects.create_user(
+            username='api-cart-buyer',
+            email='api-cart-buyer@example.test',
+            first_name='Budi',
+            last_name='Pembeli',
+            password=PASSWORD,
+        )
+        cls.other_buyer = User.objects.create_user(
+            username='api-cart-other',
+            email='api-cart-other@example.test',
+            password=PASSWORD,
+        )
+        cls.listing = Listing.objects.create(
+            seller=cls.seller,
+            name='Jaket Linen',
+            price='120000.00',
+            category='outerwear',
+            size='L',
+            condition='like_new',
+            stock=3,
+        )
+        cls.unpriced_listing = Listing.objects.create(
+            seller=cls.seller,
+            name='Unpriced Jacket',
+            stock=1,
+        )
+
+    def auth_client(self, user):
+        client = APIClient()
+        client.force_login(user)
+        return client
+
+    def test_cart_list_includes_size_condition_and_skips_deleted_listings(self):
+        CartItem.objects.create(buyer=self.buyer, listing=self.listing, quantity=1, selected=True)
+        CartItem.objects.create(buyer=self.buyer, listing=None, quantity=1, selected=True)
+        CartItem.objects.create(buyer=self.buyer, listing=self.unpriced_listing, quantity=1, selected=True)
+
+        response = self.auth_client(self.buyer).get(reverse('api:cart-list'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 1)
+        item = response.data[0]
+        self.assertEqual(item['listing_id'], self.listing.pk)
+        self.assertEqual(item['size'], 'L')
+        self.assertEqual(item['condition'], 'Like new')
+
+    def test_cart_add_rejects_own_listing_and_unpriced_listing(self):
+        own_response = self.auth_client(self.seller).post(
+            reverse('api:cart-add', args=[self.listing.pk]),
+            {'quantity': 1},
+            format='json',
+        )
+        self.assertEqual(own_response.status_code, 403)
+
+        unpriced_response = self.auth_client(self.buyer).post(
+            reverse('api:cart-add', args=[self.unpriced_listing.pk]),
+            {'quantity': 1},
+            format='json',
+        )
+        self.assertEqual(unpriced_response.status_code, 400)
+
+    def test_cart_update_modifies_quantity_and_selection_and_enforces_rules(self):
+        cart_item = CartItem.objects.create(buyer=self.buyer, listing=self.listing, quantity=1, selected=True)
+        url = reverse('api:cart-update', args=[cart_item.pk])
+        client = self.auth_client(self.buyer)
+
+        updated = client.patch(url, {'quantity': 2, 'selected': False}, format='json')
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.data['quantity'], 2)
+        self.assertFalse(updated.data['selected'])
+        self.assertEqual(updated.data['size'], 'L')
+        self.assertEqual(updated.data['condition'], 'Like new')
+
+        self.assertEqual(client.patch(url, {}, format='json').status_code, 400)
+        self.assertEqual(client.patch(url, {'quantity': True}, format='json').status_code, 400)
+        self.assertEqual(client.patch(url, {'quantity': 0}, format='json').status_code, 400)
+        self.assertEqual(client.patch(url, {'quantity': 4}, format='json').status_code, 400)
+        self.assertEqual(client.patch(url, {'selected': 'yes'}, format='json').status_code, 400)
+
+        other_response = self.auth_client(self.other_buyer).patch(url, {'selected': True}, format='json')
+        self.assertEqual(other_response.status_code, 404)
+
+    def test_checkout_sets_order_number_and_history_exposes_listing_and_dropoff(self):
+        cart_item = CartItem.objects.create(buyer=self.buyer, listing=self.listing, quantity=2, selected=True)
+        client = self.auth_client(self.buyer)
+
+        checkout = client.post(
+            reverse('api:cart-checkout'),
+            {'cart_item_ids': [cart_item.pk]},
+            format='json',
+        )
+        self.assertEqual(checkout.status_code, 201)
+        self.assertEqual(len(checkout.data), 1)
+        order_data = checkout.data[0]
+        self.assertTrue(order_data['order_number'].startswith('WB-'))
+        self.assertEqual(order_data['listing'], self.listing.pk)
+        self.assertIsNone(order_data['dropoff_location'])
+
+        DropoffLocation.objects.create(
+            transaction_id=order_data['id'],
+            address='UI Library, Depok',
+            latitude='-6.370375',
+            longitude='106.827413',
+        )
+        history = client.get(reverse('api:transaction-history'))
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.data[0]['dropoff_location'], 'UI Library, Depok')
+        self.assertEqual(history.data[0]['listing'], self.listing.pk)
+        self.assertEqual(history.data[0]['order_number'], order_data['order_number'])
 
 
 @override_settings(SSO_SERVER_URL='https://sso.ui.ac.id/cas2/', SSO_CAS_VERSION='2', SSO_TIMEOUT=8)
