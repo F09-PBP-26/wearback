@@ -27,13 +27,14 @@ from main.auction_utils import (
     annotate_auction_listings,
     calculate_auction_end_at,
 )
-from main.models import Bid, CartItem, TransactionHistory
+from main.models import Bid, CartItem, SavedDropoff, TransactionHistory
 from main.serializers import (
     UserProfileSerializer,
     RegisterSerializer,
     AuctionListingSerializer,
     BidSerializer,
     CartItemSerializer,
+    SavedDropoffSerializer,
     TransactionHistorySerializer,
     CheckoutSerializer,
 )
@@ -371,6 +372,19 @@ class AuctionViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 # --- 3. ENDPOINT TRANSACTIONS & CARTS (FATHIR) ---
+
+class SavedDropoffViewSet(viewsets.ModelViewSet):
+    serializer_class = SavedDropoffSerializer
+    authentication_classes = [SessionAuthentication, TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = None
+
+    def get_queryset(self):
+        return SavedDropoff.objects.filter(user=self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
 
 @api_view(["GET", "HEAD"])
 @authentication_classes([TokenAuthentication, SessionAuthentication])

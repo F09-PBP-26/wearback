@@ -4,7 +4,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from listings.models import Listing
-from main.models import DropoffLocation, TransactionHistory, User
+from main.models import DropoffLocation, SavedDropoff, TransactionHistory, User
 
 
 class DropoffLocationTests(TestCase):
@@ -39,8 +39,13 @@ class DropoffLocationTests(TestCase):
         self.assertEqual(saved.address, self.location['address'])
         self.assertEqual(saved.latitude, Decimal('-6.370375'))
         self.assertEqual(saved.longitude, Decimal('106.827413'))
+        shared_address = SavedDropoff.objects.get(user=self.buyer)
+        self.assertEqual(shared_address.name, 'Alamat Drop-off')
+        self.assertEqual(shared_address.address, self.location['address'])
         page = self.client.get(self.url)
         self.assertContains(page, 'UI Library, Depok')
+        self.assertContains(page, 'Saved drop-off addresses')
+        self.assertContains(page, 'Alamat Drop-off')
         self.assertContains(page, 'value="-6.370375"')
         self.assertContains(page, 'value="106.827413"')
         self.assertContains(page, 'Location saved')
@@ -94,3 +99,17 @@ class DropoffLocationTests(TestCase):
         client.force_login(self.buyer)
         self.assertEqual(client.post(self.url, self.location).status_code, 403)
         self.assertFalse(DropoffLocation.objects.exists())
+
+    def test_web_save_handles_preexisting_duplicate_saved_dropoffs(self):
+        for label in ('Rumah', 'Rumah 2'):
+            SavedDropoff.objects.create(
+                user=self.buyer,
+                name=label,
+                address=self.location['address'],
+                latitude=-6.370375,
+                longitude=106.827413,
+            )
+
+        response = self.client.post(self.url, self.location)
+        self.assertRedirects(response, self.url)
+        self.assertEqual(SavedDropoff.objects.filter(user=self.buyer).count(), 2)

@@ -308,4 +308,27 @@ document.addEventListener("DOMContentLoaded", function () {
     addressInput.addEventListener("input", function () {
         addressElement.textContent = addressInput.value.trim() || "No address entered";
     });
+
+    document.querySelectorAll(".saved-dropoff-use-button").forEach(function (button) {
+        button.addEventListener("click", function () {
+            const lat = Number(button.dataset.savedLat);
+            const lng = Number(button.dataset.savedLng);
+            const savedAddress = (button.dataset.savedAddress || "").trim();
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+            selectedLocation = {lat: lat, lng: lng};
+            const coordinates = formatCoordinates(selectedLocation);
+            latitudeInput.value = lat.toFixed(6);
+            longitudeInput.value = lng.toFixed(6);
+            if (savedAddress) {
+                addressInput.value = savedAddress;
+            }
+            addressForm.dispatchEvent(new Event("change", {bubbles: true}));
+            addressElement.textContent = addressInput.value.trim()
+                || "Selected location (" + coordinates + ")";
+            captionElement.textContent = "Selected coordinates: " + coordinates;
+            openButton.textContent = "Change";
+            updatePreview();
+        });
+    });
 });

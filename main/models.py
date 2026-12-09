@@ -99,6 +99,25 @@ class DropoffLocation(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
 
+class SavedDropoff(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='saved_dropoffs',
+    )
+    name = models.CharField(max_length=100, default='Alamat Drop-off')
+    address = models.TextField()
+    latitude = models.FloatField(validators=[MinValueValidator(-90), MaxValueValidator(90)])
+    longitude = models.FloatField(validators=[MinValueValidator(-180), MaxValueValidator(180)])
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f'{self.name} - {self.user}'
+
+
 class CartItem(models.Model):
     buyer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="cart_items")
 

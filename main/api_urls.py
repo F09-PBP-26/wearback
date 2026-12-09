@@ -1,7 +1,11 @@
-from django.urls import path
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
 from main import api_views
 
 app_name = "api"
+router = DefaultRouter()
+router.register("dropoff", api_views.SavedDropoffViewSet, basename="dropoff")
 
 urlpatterns = [
     # Transactions
@@ -13,4 +17,5 @@ urlpatterns = [
     path("cart/update/<int:item_id>/", api_views.cart_update, name="cart-update"),
     path("cart/checkout/", api_views.cart_checkout, name="cart-checkout"),
     path("cart/<int:item_id>/", api_views.cart_delete, name="cart-delete"),
+    path("", include(router.urls)),
 ]
