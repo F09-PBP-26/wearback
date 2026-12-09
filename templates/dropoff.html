@@ -133,6 +133,19 @@
                 </form>
             </section>
 
+            <section class="checkout-card saved-dropoffs-card">
+                <h2>Saved drop-off addresses</h2>
+                {% for saved_dropoff in saved_dropoffs %}
+                    <article class="saved-dropoff-item">
+                        <h3>{{ saved_dropoff.name }}</h3>
+                        <p>{{ saved_dropoff.address }}</p>
+                        <small>{{ saved_dropoff.latitude }}, {{ saved_dropoff.longitude }}</small>
+                    </article>
+                {% empty %}
+                    <p class="location-instruction">No saved drop-off addresses yet.</p>
+                {% endfor %}
+            </section>
+
             <section class="checkout-card payment-card" aria-labelledby="payment-title">
                 <div class="card-heading">
                     <h2 id="payment-title">{% if transaction.status == 'paid' or transaction.status == 'delivered' or transaction.status == 'completed' %}Payment confirmed{% else %}Payment{% endif %}</h2>

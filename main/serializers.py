@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from rest_framework import serializers
 from listings.models import Listing
 from main.auction_utils import calculate_auction_end_at, format_rupiah
-from main.models import Bid, CartItem, TransactionHistory
+from main.models import Bid, CartItem, SavedDropoff, TransactionHistory
 
 User = get_user_model()
 
@@ -250,6 +250,13 @@ class CartItemSerializer(serializers.ModelSerializer):
             "quantity", "selected", "created_at",
         ]
         read_only_fields = ["id", "created_at"]
+
+
+class SavedDropoffSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SavedDropoff
+        fields = ["id", "name", "address", "latitude", "longitude", "updated_at"]
+        read_only_fields = ["id", "updated_at"]
 
 
 class CheckoutSerializer(serializers.Serializer):

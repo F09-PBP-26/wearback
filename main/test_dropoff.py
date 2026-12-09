@@ -4,7 +4,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from listings.models import Listing
-from main.models import DropoffLocation, TransactionHistory, User
+from main.models import DropoffLocation, SavedDropoff, TransactionHistory, User
 
 
 class DropoffLocationTests(TestCase):
@@ -39,8 +39,13 @@ class DropoffLocationTests(TestCase):
         self.assertEqual(saved.address, self.location['address'])
         self.assertEqual(saved.latitude, Decimal('-6.370375'))
         self.assertEqual(saved.longitude, Decimal('106.827413'))
+        shared_address = SavedDropoff.objects.get(user=self.buyer)
+        self.assertEqual(shared_address.name, 'Alamat Drop-off')
+        self.assertEqual(shared_address.address, self.location['address'])
         page = self.client.get(self.url)
         self.assertContains(page, 'UI Library, Depok')
+        self.assertContains(page, 'Saved drop-off addresses')
+        self.assertContains(page, 'Alamat Drop-off')
         self.assertContains(page, 'value="-6.370375"')
         self.assertContains(page, 'value="106.827413"')
         self.assertContains(page, 'Location saved')

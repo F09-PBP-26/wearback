@@ -32,7 +32,7 @@ from main.auction_utils import (
     format_rupiah as _format_rupiah,
 )
 from main.forms import BidForm, DropoffLocationForm, LoginForm, ProfileForm, RegisterForm
-from main.models import Bid, CartItem, DropoffLocation, TransactionHistory
+from main.models import Bid, CartItem, DropoffLocation, SavedDropoff, TransactionHistory
 from main.sso import cas_client, resolve_identity
 
 
@@ -376,11 +376,19 @@ def dropoff_locations(request, transaction_id):
                 field.disabled = True
         elif request.method == 'POST' and form.is_valid():
             DropoffLocation.objects.update_or_create(transaction=order, defaults=form.cleaned_data)
+            SavedDropoff.objects.get_or_create(
+                user=request.user,
+                name='Alamat Drop-off',
+                address=form.cleaned_data['address'],
+                latitude=form.cleaned_data['latitude'],
+                longitude=form.cleaned_data['longitude'],
+            )
             messages.success(request, 'Drop-off location saved. You can now continue to payment.')
             return redirect('main:dropoff', transaction_id=order.pk)
     context = page_context(request)
     context.update(
         transaction=order, form=form, dropoff_location=location,
+        saved_dropoffs=SavedDropoff.objects.filter(user=request.user),
         payment_ready=bool(location and order.status == 'ongoing' and not form.is_bound),
     )
     return render(request, 'dropoff.html', context, status=400 if request.method == 'POST' else 200)
